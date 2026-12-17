@@ -1,9 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.EdEC;
+using Org.BouncyCastle.Asn1.Gnu;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Math.EC.Rfc8032;
-using Org.BouncyCastle.Security;
 using Tuf.Metadata;
 
 namespace Tuf;
@@ -81,11 +85,14 @@ public static class TufMetadataVerifier
             return scheme switch
             {
                 "ml-dsa-44/1" when keyType == "ml-dsa" =>
-                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_44),
+                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_44,
+                        NistObjectIdentifiers.id_ml_dsa_44, 1312),
                 "ml-dsa-65/1" when keyType == "ml-dsa" =>
-                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_65),
+                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_65,
+                        NistObjectIdentifiers.id_ml_dsa_65, 1952),
                 "ml-dsa-87/1" when keyType == "ml-dsa" =>
-                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_87),
+                    VerifyMlDsa(signedBytes, sigBytes, publicKeyPem, MLDsaParameters.ml_dsa_87,
+                        NistObjectIdentifiers.id_ml_dsa_87, 2592),
                 "ecdsa-sha2-nistp256" => VerifyEcdsa(signedBytes, sigBytes, publicKeyPem, HashAlgorithmName.SHA256),
                 "ecdsa-sha2-nistp384" => VerifyEcdsa(signedBytes, sigBytes, publicKeyPem, HashAlgorithmName.SHA384),
                 "ed25519" => VerifyEd25519(signedBytes, sigBytes, publicKeyPem),
@@ -108,17 +115,28 @@ public static class TufMetadataVerifier
         byte[] data,
         byte[] signature,
         string publicKeyPem,
-        MLDsaParameters parameters)
+        MLDsaParameters parameters,
+        DerObjectIdentifier expectedOid,
+        int publicKeyLength)
     {
-        var publicKeyDer = ExtractDerFromPem(Encoding.ASCII.GetBytes(publicKeyPem));
-        var publicKeyInfo = Org.BouncyCastle.Asn1.X509.SubjectPublicKeyInfo.GetInstance(
-            Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(publicKeyDer));
-        if (PublicKeyFactory.CreateKey(publicKeyInfo) is not MLDsaPublicKeyParameters publicKey ||
-            publicKey.Parameters.IsPreHash ||
-            publicKey.Parameters.ParameterSet != parameters.ParameterSet)
+        var publicKeyInfo = DecodePublicKeyInfo(publicKeyPem);
+        if (!expectedOid.Equals(publicKeyInfo.Algorithm.Algorithm) || publicKeyInfo.PublicKey.PadBits != 0)
         {
             return false;
         }
+
+        var encoding = publicKeyInfo.PublicKey.GetOctets();
+        // Older encoders wrapped the raw key in an ASN.1 OCTET STRING.
+        if (encoding.Length > publicKeyLength &&
+            Asn1Object.FromByteArray(encoding) is Asn1OctetString wrappedKey)
+        {
+            encoding = wrappedKey.GetOctets();
+        }
+
+        if (encoding.Length != publicKeyLength)
+            return false;
+
+        var publicKey = MLDsaPublicKeyParameters.FromEncoding(parameters, encoding);
 
         // TAP 21 v1 signs the "tuf" domain separator, version byte, and SHA-512
         // digest of canonical metadata using pure ML-DSA with an empty context.
@@ -176,6 +194,9 @@ public static class TufMetadataVerifier
         return Convert.FromBase64String(base64);
     }
 
+    private static SubjectPublicKeyInfo DecodePublicKeyInfo(string pem) =>
+        SubjectPublicKeyInfo.GetInstance(ExtractDerFromPem(Encoding.ASCII.GetBytes(pem)));
+
     private static bool TryDecodeEd25519PublicKey(string publicKeyValue, out byte[] publicKeyRaw)
     {
         if (TryDecodeEd25519RawKey(publicKeyValue, out publicKeyRaw))
@@ -193,7 +214,7 @@ public static class TufMetadataVerifier
         try
         {
             publicKeyRaw = Convert.FromHexString(publicKeyValue);
-            return publicKeyRaw.Length == 32;
+            return publicKeyRaw.Length == Ed25519PublicKeyParameters.KeySize;
         }
         catch (FormatException)
         {
@@ -206,16 +227,17 @@ public static class TufMetadataVerifier
     {
         try
         {
-            var pemBytes = Encoding.ASCII.GetBytes(publicKeyValue);
-            var derBytes = ExtractDerFromPem(pemBytes);
-            if (PublicKeyFactory.CreateKey(derBytes) is not Ed25519PublicKeyParameters publicKey)
+            var publicKeyInfo = DecodePublicKeyInfo(publicKeyValue);
+            var oid = publicKeyInfo.Algorithm.Algorithm;
+            if ((!EdECObjectIdentifiers.id_Ed25519.Equals(oid) && !GnuObjectIdentifiers.Ed25519.Equals(oid)) ||
+                publicKeyInfo.PublicKey.PadBits != 0)
             {
                 publicKeyRaw = [];
                 return false;
             }
 
-            publicKeyRaw = publicKey.GetEncoded();
-            return true;
+            publicKeyRaw = publicKeyInfo.PublicKey.GetOctets();
+            return publicKeyRaw.Length == Ed25519PublicKeyParameters.KeySize;
         }
         catch (FormatException)
         {

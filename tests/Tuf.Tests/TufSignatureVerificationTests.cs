@@ -1,4 +1,5 @@
 using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Nist;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
@@ -293,18 +294,18 @@ public class TufSignatureVerificationTests
     }
 
     [TestMethod]
-    public void VerifyThreshold_Ed25519PemPublicKey_Rfc8032Vector_ThresholdMet()
+    [DataRow("1.3.101.112", false)]
+    [DataRow("1.3.101.112", true)]
+    [DataRow("1.3.6.1.4.1.11591.15.1", false)]
+    public void VerifyThreshold_Ed25519PemPublicKey_Rfc8032Vector_ThresholdMet(string oid, bool nullParameters)
     {
         var publicKey = Convert.FromHexString(
             "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A");
         var signature = Convert.FromHexString(
             "E5564300C360AC729086E2CC806E828A84877F1EB8E5D974D873E06522490155" +
             "5FB8821590A33BACC61E39701CF9B46BD25BF5F0595BBE24655141438E7A100B");
-        byte[] spkiPrefix = [0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00];
-        var spki = new byte[spkiPrefix.Length + publicKey.Length];
-        spkiPrefix.CopyTo(spki, 0);
-        publicKey.CopyTo(spki, spkiPrefix.Length);
-        var pem = $"-----BEGIN PUBLIC KEY-----\n{Convert.ToBase64String(spki)}\n-----END PUBLIC KEY-----";
+        var algorithm = new AlgorithmIdentifier(new DerObjectIdentifier(oid), nullParameters ? DerNull.Instance : null);
+        var pem = ToPublicKeyPem(new SubjectPublicKeyInfo(algorithm, publicKey).GetDerEncoded());
 
         var role = new Tuf.Metadata.TufRole
         {
@@ -367,9 +368,8 @@ public class TufSignatureVerificationTests
         signer.BlockUpdate(tap21Message, 0, tap21Message.Length);
         var signature = signer.GenerateSignature();
 
-        var publicKeyDer = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey).GetDerEncoded();
-        var publicKeyPem =
-            $"-----BEGIN PUBLIC KEY-----\n{Convert.ToBase64String(publicKeyDer)}\n-----END PUBLIC KEY-----";
+        var publicKeyInfo = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(publicKey);
+        var publicKeyPem = ToPublicKeyPem(publicKeyInfo.GetDerEncoded());
         var role = new Tuf.Metadata.TufRole
         {
             KeyIds = ["ml-dsa-key"],
@@ -404,6 +404,51 @@ public class TufSignatureVerificationTests
         data[0] ^= 0x01;
 
         var validKey = keys["ml-dsa-key"];
+        var rawKey = publicKey.GetEncoded();
+        var derWrapped = new DerOctetString(rawKey).GetDerEncoded();
+        var midpoint = rawKey.Length / 2;
+        var berWrapped = new BerOctetString(
+            [new DerOctetString(rawKey[..midpoint]), new DerOctetString(rawKey[midpoint..])])
+            .GetEncoded(Asn1Encodable.Ber);
+
+        void SetPublicKey(AlgorithmIdentifier algorithm, DerBitString bits)
+        {
+            keys["ml-dsa-key"] = new Tuf.Metadata.TufKey
+            {
+                KeyType = validKey.KeyType,
+                Scheme = validKey.Scheme,
+                KeyVal = new Dictionary<string, string>
+                {
+                    ["public"] = ToPublicKeyPem(new SubjectPublicKeyInfo(algorithm, bits).GetDerEncoded())
+                }
+            };
+        }
+
+        SetPublicKey(publicKeyInfo.Algorithm, new DerBitString(derWrapped));
+        Assert.IsTrue(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "Legacy DER OCTET STRING keys should verify.");
+
+        SetPublicKey(publicKeyInfo.Algorithm, new DerBitString(berWrapped));
+        Assert.IsTrue(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "Legacy constructed BER OCTET STRING keys should verify.");
+
+        SetPublicKey(publicKeyInfo.Algorithm, new DerBitString([.. derWrapped, 0]));
+        Assert.IsFalse(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "Trailing bytes after a legacy key encoding must be rejected.");
+
+        SetPublicKey(publicKeyInfo.Algorithm, new DerBitString(rawKey, 1));
+        Assert.IsFalse(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "A public-key BIT STRING with padding must be rejected.");
+
+        SetPublicKey(publicKeyInfo.Algorithm, new DerBitString(rawKey[..^1]));
+        Assert.IsFalse(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "A truncated public key must be rejected.");
+
+        var wrongOid = scheme == "ml-dsa-44/1" ? NistObjectIdentifiers.id_ml_dsa_65 : NistObjectIdentifiers.id_ml_dsa_44;
+        SetPublicKey(new AlgorithmIdentifier(wrongOid), new DerBitString(rawKey));
+        Assert.IsFalse(TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
+            "A public key labeled with another pure ML-DSA OID must be rejected.");
+
         var hashMlDsaOid = scheme switch
         {
             "ml-dsa-44/1" => "2.16.840.1.101.3.4.3.32",
@@ -411,18 +456,7 @@ public class TufSignatureVerificationTests
             "ml-dsa-87/1" => "2.16.840.1.101.3.4.3.34",
             _ => throw new ArgumentOutOfRangeException(nameof(scheme))
         };
-        var hashMlDsaDer = new SubjectPublicKeyInfo(
-            new AlgorithmIdentifier(new DerObjectIdentifier(hashMlDsaOid)),
-            publicKey.GetEncoded()).GetDerEncoded();
-        keys["ml-dsa-key"] = new Tuf.Metadata.TufKey
-        {
-            KeyType = validKey.KeyType,
-            Scheme = scheme,
-            KeyVal = new Dictionary<string, string>
-            {
-                ["public"] = $"-----BEGIN PUBLIC KEY-----\n{Convert.ToBase64String(hashMlDsaDer)}\n-----END PUBLIC KEY-----"
-            }
-        };
+        SetPublicKey(new AlgorithmIdentifier(new DerObjectIdentifier(hashMlDsaOid)), new DerBitString(rawKey));
         Assert.IsFalse(
             TufMetadataVerifier.VerifyThreshold(signatures, data, role, keys),
             "A HashML-DSA SPKI must not be accepted for a pure ML-DSA TUF scheme.");
@@ -502,4 +536,7 @@ public class TufSignatureVerificationTests
 
         return TufMetadataVerifier.VerifyThreshold(signatures, [], role, keys);
     }
+
+    private static string ToPublicKeyPem(byte[] der) =>
+        $"-----BEGIN PUBLIC KEY-----\n{Convert.ToBase64String(der)}\n-----END PUBLIC KEY-----";
 }

@@ -21,6 +21,11 @@ ML-DSA verification uses the draft [TAP 21](https://github.com/theupdateframewor
 scheme and Bouncy Castle's experimental ML-DSA implementation. Treat this support as
 experimental until TAP 21 and the underlying cryptographic implementation are finalized.
 
+Tuf decodes Ed25519 and ML-DSA PEM public keys directly so Native AOT apps can
+trim unrelated algorithms. Ed25519 still accepts raw hex and PEM with the
+standard or GNU alias OID. ML-DSA PEM keys still accept raw and legacy ASN.1
+OCTET STRING-wrapped key bytes for the matching pure ML-DSA parameter set.
+
 ## Quick Start
 
 ```csharp
