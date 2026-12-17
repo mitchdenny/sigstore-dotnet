@@ -99,6 +99,10 @@ if (bundle.VerificationMaterial != null)
 
 **Fix:**
 - Check network connectivity
+- On macOS with .NET 10, `Interop+AppleCrypto+SslException: bad protocol version`
+  can mean the default TLS backend could not connect to Sigstore's TLS 1.3-only
+  TUF CDN. Set `DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1` before
+  launching your application to opt in to [.NET's Network.framework TLS backend](https://github.com/dotnet/runtime/issues/1979#issuecomment-3417929998).
 - For air-gapped environments, pre-download the trust root and use `FileTrustRootProvider`:
 ```csharp
 var verifier = new SigstoreVerifier(
