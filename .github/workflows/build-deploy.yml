@@ -98,6 +98,10 @@ jobs:
         run: dotnet build Sigstore.slnx -c Release --no-restore --nologo
 
       - name: Test
+        env:
+          # Sigstore's TUF CDN requires TLS 1.3. On macOS, .NET 10 needs
+          # Network.framework for client-side TLS 1.3.
+          DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK: ${{ runner.os == 'macOS' && '1' || '0' }}
         # Microsoft.Testing.Platform (see global.json) replaces the VSTest CLI surface:
         # TRX and results-directory options are MTP-native and must follow the `--`
         # separator. `--nologo` is deliberately absent — MTP does not accept it and the
