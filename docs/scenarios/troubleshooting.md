@@ -99,14 +99,29 @@ if (bundle.VerificationMaterial != null)
 
 **Fix:**
 - Check network connectivity
-- On macOS with .NET 10, `Interop+AppleCrypto+SslException: bad protocol version`
-  can mean the default TLS backend could not connect to Sigstore's TLS 1.3-only
-  TUF CDN. Set `DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1` before
-  launching your application to opt in to [.NET's Network.framework TLS backend](https://github.com/dotnet/runtime/issues/1979#issuecomment-3417929998).
+- On macOS, see [TLS 1.3 on macOS](#tls-13-on-macos).
 - For air-gapped environments, pre-download the trust root and use `FileTrustRootProvider`:
 ```csharp
 var verifier = new SigstoreVerifier(
     new FileTrustRootProvider(new FileInfo("trusted_root.json")));
+```
+
+### TLS 1.3 on macOS
+
+**Symptom:** Signing or online verification fails on macOS with
+`The SSL connection could not be established` and an inner
+`Interop+AppleCrypto+SslException: bad protocol version`.
+
+**Cause:** The Sigstore public-good and staging services (TUF CDN, Fulcio,
+Rekor, timestamp authority, and OIDC) require TLS 1.3. On macOS, .NET 10 and
+.NET 11 use a TLS backend without TLS 1.3 unless you opt in to the
+Network.framework backend.
+
+**Fix:** Opt in to [.NET's Network.framework TLS backend](https://github.com/dotnet/runtime/issues/1979#issuecomment-3417929998),
+either by setting `DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1` before
+launching your application or at startup before any TLS connection:
+```csharp
+AppContext.SetSwitch("System.Net.Security.UseNetworkFramework", true);
 ```
 
 ## See Also
